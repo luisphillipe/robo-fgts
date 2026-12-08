@@ -88,9 +88,9 @@ describe('utilitarios', () => {
   });
 
   it('validarInscricao aceita CPF, CEI e CNPJ (só tamanho)', () => {
-    expect(validarInscricao('768.490.903-72')).toBe(true);
+    expect(validarInscricao('111.444.777-35')).toBe(true);
     expect(validarInscricao('123456789012')).toBe(true);
-    expect(validarInscricao('06.108.495/0001-53')).toBe(true);
+    expect(validarInscricao('11.222.333/0001-81')).toBe(true);
     expect(validarInscricao('123')).toBe(false);
     expect(validarInscricao('00000000000000')).toBe(false);
   });
