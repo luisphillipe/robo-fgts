@@ -1,0 +1,12 @@
+Windows Registry Editor Version 5.00
+
+; Faz o Google Chrome escolher automaticamente o certificado do cliente
+; ao acessar o Conectividade Social V2 e o SICSE (sem abrir a janela de seleção).
+; Use com NAVEGADOR=chrome no .env (ex.: Windows Server 2019, que não traz o Edge).
+;
+; Execute como administrador. Confira se o CN abaixo é o do certificado instalado
+; (certmgr.msc > Pessoal > Certificados > "Emitido para").
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome\AutoSelectCertificateForUrls]
+"1"="{\"pattern\":\"https://conectividadesocialv2.caixa.gov.br\",\"filter\":{\"SUBJECT\":{\"CN\":\"TARGET SERVICOS EDUCACIONAIS LTDA:06108495000153\"}}}"
+"2"="{\"pattern\":\"https://sicse.caixa.gov.br\",\"filter\":{\"SUBJECT\":{\"CN\":\"TARGET SERVICOS EDUCACIONAIS LTDA:06108495000153\"}}}"

@@ -40,6 +40,8 @@ export interface Seletores {
   sicseCampoNome: SeletorTela;
   sicseCampoNis: SeletorTela;
   sicseBotaoPesquisar: SeletorTela;
+  /** Mensagem da "CSE - Página de Erro" (ex.: "(10039) - PIS/PASEP/NIT não localizado..."). */
+  sicseMensagemErro: SeletorTela;
 
   // --- SICSE: extrato ---
   extratoVisualizarImpressao: SeletorTela;
@@ -67,6 +69,8 @@ export const seletoresPadrao: Seletores = {
   sicseCampoNis: p => p.locator('input[name="txtNumPisPasep"]'), // MAPEADO
   // botão "CONTINUAR" (imagem dentro de <a href="javascript:subm_localizar_trabalhador();">)
   sicseBotaoPesquisar: p => p.locator('a[href*="subm_localizar_trabalhador"]'), // MAPEADO
+  // MAPEADO (08/12/2026): <td class="txtLaranja"><b>(10039) - PIS/PASEP/NIT não localizado...</b></td>
+  sicseMensagemErro: p => p.locator('td.txtLaranja').filter({ hasText: /\(\d+\)\s*-/ }).first(),
 
   // MAPEADO (validado em 26/11/2026): link/botão "Visualizar Impressão" da tela do extrato
   extratoVisualizarImpressao: p =>

@@ -15,7 +15,7 @@ Precisa rodar numa máquina **Windows** com o Edge e o certificado A1 da empresa
    (o SICSE aceita só um critério de pesquisa além da Base da Conta; o nome é usado na conferência)
 5. Tela do extrato: o robô **confere se o nome completo aparece no extrato**. Se não aparecer,
    descarta (nunca gera o extrato de outra pessoa).
-6. **Visualizar Impressão** → o PDF é salvo em `saida/<NOME COMPLETO>.pdf`
+6. **Visualizar Impressão** → o PDF é salvo em `saida/<NOME COMPLETO>/<NOME COMPLETO>.pdf`
 
 ## Estrutura
 
@@ -36,10 +36,12 @@ robo-fgts/
 │       ├── dto/consultar.dto.ts         # validação do corpo
 │       └── utilitarios.ts               # NIS, nome, UF, CNPJ (com testes)
 ├── politica-edge.reg                    # seleção automática do certificado no Edge
+├── politica-chrome.reg                  # idem, para o Chrome (NAVEGADOR=chrome)
 ├── .env.example
 └── saida/
-    ├── <NOME COMPLETO>.pdf              # extratos gerados
-    └── execucoes/<data-hora>/           # prints e trace de cada execução
+    └── <NOME COMPLETO>/
+        ├── <NOME COMPLETO>.pdf          # extrato gerado
+        └── *.png, trace.zip             # só quando dá erro: prints e passo a passo
 ```
 
 ## 1. Instalar
@@ -79,7 +81,7 @@ Não use em produção nem faça commit do `.env`.
 ## 3. Consultar pela linha de comando
 
 ```bash
-npm run consultar -- --nis 20370954631 --nome "NOME COMPLETO" --uf CE --outorgante 12345678000199
+npm run consultar -- --nis 12345678900 --nome "NOME COMPLETO" --uf CE --outorgante 12345678000199
 ```
 
 | Opção | Obrigatória | Descrição |
@@ -110,7 +112,7 @@ e libere a porta no firewall **apenas** para o IP do servidor do portal.
 Pedido:
 
 ```json
-{ "nis": "20370954631", "nome": "NOME COMPLETO", "uf": "CE", "inscricaoOutorgante": "12345678000199" }
+{ "nis": "12345678900", "nome": "NOME COMPLETO", "uf": "CE", "inscricaoOutorgante": "12345678000199" }
 ```
 
 Cabeçalho: `Authorization: Bearer <ROBO_TOKEN>`.
@@ -122,12 +124,34 @@ Resposta de sucesso:
 
 ```json
 {
-  "nis": "20370954631",
+  "nis": "12345678900",
   "nome": "NOME COMPLETO",
   "uf": "CE",
   "inscricaoOutorgante": "12345678000199",
-  "pdf": "saida\\NOME COMPLETO.pdf",
-  "consultadoEm": "2026-11-26T19:30:00.000Z"
+  "pdf": "saida\\NOME COMPLETO\\NOME COMPLETO.pdf",
+  "consultadoEm": "2026-11-26T19:30:00.000Z",
+  "pdfBase64": "JVBERi0xLjQK..."
+}
+```
+
+`pdfBase64` é o próprio extrato (~70 KB): o portal decodifica e grava, sem precisar acessar a pasta
+`saida/` do robô. No lote, cada item com `"sucesso": true` traz o seu em `resultado.pdfBase64`.
+
+Exemplo no portal (Laravel), de dentro de um Job da fila (a consulta demora):
+
+```php
+$resposta = Http::withToken(config('services.robo_fgts.token'))
+    ->timeout(300)
+    ->post(config('services.robo_fgts.url') . '/consultas', [
+        'nis' => $nis, 'nome' => $nome, 'uf' => $uf, 'inscricaoOutorgante' => $cnpj,
+    ]);
+
+if ($resposta->successful()) {
+    Storage::put("fgts/{$nis}.pdf", base64_decode($resposta->json('pdfBase64')));
+} else {
+    // 422 = problema no dado (não adianta repetir); 503 = robô/certificado fora (tentar depois)
+    $etapa = $resposta->json('etapa');
+    $erro  = $resposta->json('erro');
 }
 ```
 
@@ -144,6 +168,36 @@ Erros:
 
 Corpo do erro: `{ "statusCode", "etapa", "erro", "screenshot" }`.
 
+### Deixar sempre no ar (servidor)
+
+Use o [PM2](https://pm2.keymetrics.io/), que reinicia a API se ela cair. A configuração está em `ecosystem.config.js`.
+O usuário do certificado precisa ficar logado no Windows.
+
+```bat
+npm install -g pm2
+cd C:\caminho\robo-fgts
+npm run build
+pm2 start ecosystem.config.js
+pm2 save
+```
+
+O PM2 não sobe sozinho no Windows depois de reiniciar o servidor. Crie uma tarefa no Agendador de Tarefas:
+- disparador "Ao fazer logon" (usuário do certificado);
+- ação `cmd.exe` com argumentos `/c pm2 resurrect`.
+
+Comandos do dia a dia:
+
+| Comando | Para quê |
+|---|---|
+| `pm2 status` | ver se está no ar (online), quantas vezes reiniciou |
+| `pm2 logs robo-fgts` | acompanhar o log ao vivo (Ctrl+C sai) |
+| `pm2 restart robo-fgts` | reiniciar depois de mudar o `.env` |
+| `pm2 stop robo-fgts` | parar |
+| `pm2 monit` | painel com CPU e memória |
+
+Para atualizar o código, rode `git pull`, depois `npm install`, `npm run build` e `pm2 restart robo-fgts`.
+Os logs ficam em `logs\`. Para eles não crescerem sem limite, rode `pm2 install pm2-logrotate`.
+
 ## 5. Mapear telas
 
 Os seletores ficam em `src/consulta-fgts/seletores.ts`, marcados como **MAPEADO** ou **PROVISÓRIO**.
@@ -157,14 +211,16 @@ Navegue manualmente e feche o navegador. O código gravado fica em `saida/codege
 
 ## 6. Quando der erro
 
-Cada execução gera uma pasta em `saida/execucoes/` com:
+Quando uma consulta falha, a pasta do trabalhador (`saida/<NOME COMPLETO>/`) recebe:
 
 - `*.png`: print da tela no momento da falha
 - `trace.zip`: o passo a passo completo. Para abrir:
 
 ```bash
-npm run trace saida\execucoes\2026-11-26T19-29-40-123\trace.zip
+npm run trace "saida\NOME COMPLETO\trace.zip"
 ```
+
+Quando dá certo, a pasta fica só com o PDF (o trace é descartado).
 
 ## 7. Desenvolvimento
 

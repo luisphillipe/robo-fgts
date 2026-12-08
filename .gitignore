@@ -5,3 +5,5 @@ saida/
 .env
 cert/
 *.pfx
+logs/
+infoTeste.txt

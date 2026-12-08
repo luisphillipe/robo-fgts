@@ -77,23 +77,45 @@ export interface ResultadoConsulta {
 }
 
 /**
- * Robô de extrato FGTS no Conectividade Social V2 / SICSE.
+ * ============================================================================
+ *  ROBÔ DE EXTRATO FGTS  (Conectividade Social V2 + SICSE)
+ * ============================================================================
  *
- * Fluxo:
- *  1. Tela inicial -> "Empregador" -> o site pede o certificado
- *  2. (com outorgante) serviço "Acessar Empresa Outorgante" -> CNPJ/CEI/CPF -> CONTINUAR
- *  3. serviço "Solicitar Extrato do Trabalhador"
- *  4. Base da Conta (UF) + PIS -> CONTINUAR
- *  5. Tela do extrato: confere o nome -> "Visualizar Impressão" -> salva o PDF em saida/<NOME>.pdf
+ * É aqui que o navegador é controlado. Os demais arquivos só preparam os dados
+ * (CLI/API), validam e devolvem o resultado.
  *
- * Uma instância = uma sessão de navegador.
- *  - um trabalhador:  await robo.consultar(pedido)
- *  - vários:          await robo.iniciar(); for (...) await robo.consultarExtrato(...); await robo.encerrar();
+ * PASSO A PASSO (cada passo está marcado no código com "PASSO N"):
+ *
+ *  PASSO 0  iniciar()                 abre o Edge (Playwright), prepara alertas e trace
+ *  PASSO 1  abrirServicosEmpregador() tela inicial -> clica "Empregador" -> o Edge apresenta
+ *                                      o certificado (escolhido pela politica-edge.reg)
+ *                                      -> aparece o selectbox de serviços
+ *  PASSO 2  abrirFormularioExtrato()  (só com outorgante) serviço "Acessar Empresa Outorgante"
+ *                                      -> preenche CNPJ/CEI/CPF -> CONTINUAR -> tela recarrega
+ *  PASSO 3  abrirFormularioExtrato()  serviço "Solicitar Extrato do Trabalhador" -> formulário
+ *  PASSO 4  localizarTrabalhador()    Base da Conta (UF) + PIS -> CONTINUAR -> tela do extrato
+ *  PASSO 5  localizarTrabalhador()    confere se o NOME COMPLETO aparece no extrato
+ *                                      (se não aparecer, descarta: nunca gera extrato de outra pessoa)
+ *  PASSO 6  salvarPdf()               "Visualizar Impressão" -> salva saida/<NOME>/<NOME>.pdf
+ *  PASSO 7  encerrar()                fecha o navegador; se deu erro, guarda o trace
+ *
+ * Quem chama:
+ *  - um trabalhador (CLI e POST /consultas):  await robo.consultar(pedido)
+ *      -> faz PASSO 0, os passos 1 a 6 e o PASSO 7, mesmo se der erro
+ *  - vários (POST /consultas/lote):           robo.iniciar(); várias vezes robo.consultarExtrato(); robo.encerrar()
+ *      -> loga uma vez só e reaproveita a sessão
+ *
+ * Erros: toda falha vira ConsultaFgtsError, com a ETAPA onde aconteceu e o print
+ * da tela. A API transforma a etapa em status HTTP (consulta-fgts-error.filter.ts).
  */
 export class ConsultaFgtsRobo {
   private readonly logger = new Logger(ConsultaFgtsRobo.name);
   private readonly seletores: Seletores;
-  readonly pastaExecucao: string;
+  /** Pasta do trabalhador em consulta (saida/<NOME>): recebe o PDF e, em caso de erro, prints e trace. */
+  private pastaTrabalhador: string;
+  private houveFalha = false;
+  /** Caminho do trace salvo na última falha (null se não houve falha). */
+  ultimoTrace: string | null = null;
 
   private browser: Browser | null = null;
   private context: BrowserContext | null = null;
@@ -104,66 +126,101 @@ export class ConsultaFgtsRobo {
 
   constructor(private readonly opcoes: OpcoesRobo) {
     this.seletores = { ...seletoresPadrao, ...(opcoes.seletores ?? {}) };
-    // prints e trace de cada execução: saida/execucoes/2026-11-26T16-30-00-123
-    this.pastaExecucao = path.join(
-      opcoes.pastaSaida,
-      'execucoes',
-      new Date().toISOString().replace(/[:.]/g, '-').replace('Z', ''),
-    );
+    this.pastaTrabalhador = opcoes.pastaSaida;
   }
 
   // ---------------------------------------------------------------------------
   // API pública
   // ---------------------------------------------------------------------------
 
+  /**
+   * Consulta completa de UM trabalhador: abre o navegador, faz tudo e fecha.
+   * É o método que a linha de comando e o POST /consultas usam.
+   */
   async consultar(pedido: PedidoConsulta): Promise<ResultadoConsulta> {
-    this.validarPedido(pedido); // antes de abrir o navegador
+    // Valida ANTES de abrir o navegador: dado errado falha em milissegundos,
+    // sem gastar uma sessão no site da CAIXA.
+    this.validarPedido(pedido);
+    this.definirPastaTrabalhador(pedido.nome);
     try {
-      await this.iniciar();
-      return await this.consultarExtrato(pedido);
+      await this.iniciar(); //                       PASSO 0
+      return await this.consultarExtrato(pedido); // PASSOS 1 a 6
     } finally {
-      await this.encerrar();
+      await this.encerrar(); //                      PASSO 7 (roda mesmo se der erro)
     }
   }
 
+  /**
+   * PASSO 0: abre o Edge e prepara a sessão.
+   */
   async iniciar(): Promise<void> {
-    fs.mkdirSync(this.pastaExecucao, { recursive: true });
+    this.houveFalha = false;
+    this.ultimoTrace = null;
     this.logger.log(`Iniciando navegador (${this.opcoes.navegador}, headless=${this.opcoes.headless})`);
 
+    // channel "msedge" = usa o Edge instalado no Windows (que enxerga o certificado
+    // do repositório do usuário). headless=true roda sem janela.
     this.browser = await chromium.launch({ channel: this.opcoes.navegador, headless: this.opcoes.headless });
+
+    // Contexto = um "perfil" limpo do navegador (cookies, sessão). Cada execução começa do zero.
     this.context = await this.browser.newContext(this.montarOpcoesContexto());
+
+    // Tempo máximo de espera por qualquer elemento/tela (TIMEOUT do .env).
     this.context.setDefaultTimeout(this.opcoes.timeout);
+
+    // Script injetado em toda página antes dela carregar (desliga o window.print no SICSE).
     await this.context.addInitScript(AJUSTES_SICSE);
 
     // alertas (window.alert) do site: guarda a mensagem e fecha, em qualquer aba
     this.context.on('page', p => this.registrarAlertas(p));
 
-    // "filme" da execução: npm run trace saida/execucoes/.../trace.zip
+    // "filme" da execução: só é salvo se der erro (npm run trace saida/<NOME>/trace.zip)
     await this.context.tracing.start({ screenshots: true, snapshots: true });
 
+    // Aba principal: começa no Conectividade Social.
     this.portal = await this.context.newPage();
   }
 
+  /**
+   * PASSOS 1 a 6 para um trabalhador, usando a sessão já aberta por iniciar().
+   */
   async consultarExtrato(pedido: PedidoConsulta): Promise<ResultadoConsulta> {
     const { nis, uf, inscricaoOutorgante } = this.validarPedido(pedido);
     const nome = pedido.nome.trim();
+    this.definirPastaTrabalhador(nome);
     this.logger.log(
       `Extrato do NIS ${mascararNis(nis)} (UF ${uf}` + (inscricaoOutorgante ? `, outorgante ${inscricaoOutorgante})` : ')'),
     );
 
-    const formulario = await this.abrirFormularioExtrato(inscricaoOutorgante);
-    const extrato = await this.localizarTrabalhador(formulario, nis, uf, nome);
-    const pdf = await this.salvarPdf(extrato, nome, nis);
+    let pdf: string;
+    try {
+      const formulario = await this.abrirFormularioExtrato(inscricaoOutorgante); // PASSOS 1, 2 e 3
+      const extrato = await this.localizarTrabalhador(formulario, nis, uf, nome); // PASSOS 4 e 5
+      pdf = await this.salvarPdf(extrato, nome, nis); //                          PASSO 6
+    } catch (e) {
+      this.houveFalha = true; // guarda o trace na pasta do trabalhador
+      throw e;
+    }
 
     this.logger.log(`PDF salvo em ${pdf}`);
     return { nis, nome, uf, inscricaoOutorgante, pdf, consultadoEm: new Date().toISOString() };
   }
 
+  /**
+   * PASSO 7: fecha o navegador. O "trace" (filme do passo a passo, gravado desde o
+   * PASSO 0) só é salvo se houve erro, na pasta do trabalhador; se deu certo, é descartado.
+   */
   async encerrar(): Promise<void> {
     if (this.context) {
-      const tracePath = path.join(this.pastaExecucao, 'trace.zip');
-      await this.context.tracing.stop({ path: tracePath }).catch(() => undefined);
-      this.logger.log(`Trace salvo em ${tracePath}`);
+      if (this.houveFalha) {
+        const tracePath = path.join(this.pastaTrabalhador, 'trace.zip');
+        fs.mkdirSync(this.pastaTrabalhador, { recursive: true });
+        await this.context.tracing.stop({ path: tracePath }).catch(() => undefined);
+        this.ultimoTrace = tracePath;
+        this.logger.log(`Trace salvo em ${tracePath}`);
+      } else {
+        await this.context.tracing.stop().catch(() => undefined); // sucesso: descarta
+      }
     }
     await this.browser?.close().catch(() => undefined);
     this.browser = this.context = this.portal = this.sicse = null;
@@ -174,12 +231,21 @@ export class ConsultaFgtsRobo {
   // Etapas
   // ---------------------------------------------------------------------------
 
-  /** Tela inicial -> "Empregador" -> certificado -> selectbox de serviços do Conectividade. */
+  /**
+   * PASSO 1: tela inicial -> "Empregador" -> certificado -> selectbox de serviços.
+   *
+   * O certificado não é pedido ao abrir o site, e sim ao clicar em "Empregador".
+   * O Edge apresenta o certificado da TARGET sozinho por causa da política
+   * AutoSelectCertificateForUrls (politica-edge.reg). Sem a política, abre a janela
+   * de escolha e o robô espera até TIMEOUT_CERTIFICADO.
+   * O sinal de que o certificado foi aceito é o selectbox de serviços aparecer.
+   */
   private async abrirServicosEmpregador(): Promise<Locator> {
     const portal = this.exigirPortal();
     const s = this.seletores;
     const combo = s.comboServicosEmpregador(portal);
 
+    // 1a. Abre a tela inicial (se ainda não estiver nela) e clica em "Empregador".
     await this.executarEtapa('navegacao', 'erro-tela-inicial', async () => {
       if (!(await s.menuEmpregador(portal).isVisible())) {
         this.logger.log('Acessando a tela inicial do Conectividade Social');
@@ -188,11 +254,14 @@ export class ConsultaFgtsRobo {
       await s.menuEmpregador(portal).click();
     });
 
+    // 1b. Espera o certificado ser aceito. Na 1ª vez da sessão usa o tempo maior
+    //     (TIMEOUT_CERTIFICADO), caso alguém precise escolher na janela.
     const espera = this.autenticado ? this.opcoes.timeout : this.opcoes.timeoutCertificado;
     if (!this.autenticado) {
       this.logger.log(`Aguardando o certificado ser escolhido (até ${Math.round(espera / 1000)}s)`);
     }
     await this.executarEtapa('login', 'erro-certificado', async () => {
+      // Espera o que vier primeiro: o selectbox OU o diálogo "Manter Certificado Logado".
       const manter = s.manterCertificadoLogado(portal);
       await combo.or(manter).first().waitFor({ timeout: espera });
       if (await manter.isVisible()) await manter.click();
@@ -216,10 +285,19 @@ export class ConsultaFgtsRobo {
     return combo;
   }
 
-  /** Escolhe um serviço num selectbox e devolve a aba do SICSE que abrir (mesma aba ou nova). */
+  /**
+   * Escolhe um serviço num selectbox e devolve a aba do SICSE que abrir.
+   * Usado nos PASSOS 2 e 3.
+   *
+   * As opções têm value no formato "NÚMERO|Comando", ex.: "24|ExtratoFgts.AcessarBaseConta".
+   * O robô procura pelo Comando exato (depois do "|"), porque o número pode mudar e
+   * existe uma opção parecida ("ExtratoFgtsPEF...") que não pode ser confundida.
+   */
   private async escolherServico(pagina: Page, combo: Locator, servico: string): Promise<Page> {
     const s = this.seletores;
     await combo.waitFor();
+
+    // Lê todas as opções do selectbox dentro da página e acha a do serviço.
     const valor = await combo
       .locator('option')
       .evaluateAll(
@@ -235,6 +313,9 @@ export class ConsultaFgtsRobo {
       );
     }
 
+    // Escolher a opção faz o site navegar, e isso pode acontecer de 3 jeitos.
+    // As 3 esperas são armadas ANTES de escolher (para não perder o evento) e
+    // vale a que acontecer primeiro (primeiroNaoNulo, no fim do arquivo).
     const jaNoSicse = s.urlSicse.test(pagina.url());
     // Conectividade -> SICSE: abre na mesma aba ou numa aba nova
     const mesmaAba = jaNoSicse
@@ -265,15 +346,24 @@ export class ConsultaFgtsRobo {
     return destino;
   }
 
-  /** Chega ao formulário "Localização do Trabalhador", passando pelo outorgante se houver. */
+  /**
+   * PASSOS 1, 2 e 3: chega ao formulário "Localização do Trabalhador".
+   *
+   *  - sem outorgante: selectbox do Conectividade -> "Solicitar Extrato" (direto)
+   *  - com outorgante: selectbox do Conectividade -> "Acessar Empresa Outorgante"
+   *                    -> CNPJ -> CONTINUAR -> selectbox do SICSE -> "Solicitar Extrato"
+   */
   private async abrirFormularioExtrato(inscricaoOutorgante: string | null): Promise<Page> {
     const s = this.seletores;
+    // Numa consulta em lote, fecha a aba do SICSE da consulta anterior.
     if (this.sicse && this.sicse !== this.portal && !this.sicse.isClosed()) await this.sicse.close();
     this.sicse = null;
 
+    // PASSO 1
     const combo = await this.abrirServicosEmpregador();
     const portal = this.exigirPortal();
 
+    // Sem outorgante: pula o PASSO 2 e vai direto ao PASSO 3.
     if (!inscricaoOutorgante) {
       return this.executarEtapa('navegacao', 'erro-abrir-extrato', async () => {
         const pagina = await this.escolherServico(portal, combo, s.servicoExtrato);
@@ -282,10 +372,12 @@ export class ConsultaFgtsRobo {
       });
     }
 
+    // PASSO 2a: escolhe "Acessar Empresa Outorgante" -> abre a tela do outorgante no SICSE.
     const telaOutorgante = await this.executarEtapa('outorgante', 'erro-abrir-outorgante', () =>
       this.escolherServico(portal, combo, s.servicoOutorgante),
     );
 
+    // PASSO 2b: preenche o CNPJ/CEI/CPF da empresa cliente e clica em CONTINUAR.
     await this.executarEtapa('outorgante', 'erro-outorgante', async () => {
       this.logger.log(`Acessando empresa outorgante ${inscricaoOutorgante}`);
       await s.outorganteCampoInscricao(telaOutorgante).fill(inscricaoOutorgante);
@@ -294,6 +386,8 @@ export class ConsultaFgtsRobo {
       const recarregou = telaOutorgante.waitForEvent('load').catch(() => null);
       await s.outorganteBotaoContinuar(telaOutorgante).click();
 
+      // PASSO 2c: deu certo se a tela recarregou; se o SICSE mostrou um alerta
+      // (ex.: sem procuração, CNPJ errado), a consulta para com a mensagem do site.
       const resposta = await primeiroNaoNulo([
         this.esperarAlerta(this.opcoes.timeout).then(m => (m === null ? null : ('alerta' as const))),
         recarregou.then(r => (r ? ('recarregou' as const) : null)),
@@ -309,6 +403,8 @@ export class ConsultaFgtsRobo {
       await telaOutorgante.waitForLoadState('networkidle', { timeout: this.opcoes.timeout }).catch(() => undefined);
     });
 
+    // PASSO 3 (com outorgante): na tela recarregada, usa o selectbox do próprio SICSE
+    // ("Selecione aqui o serviço desejado") para abrir "Solicitar Extrato do Trabalhador".
     return this.executarEtapa('navegacao', 'erro-abrir-extrato', async () => {
       const pagina = await this.escolherServico(
         telaOutorgante,
@@ -320,10 +416,13 @@ export class ConsultaFgtsRobo {
     });
   }
 
-  /** Preenche Base da Conta + PIS, clica em CONTINUAR e espera a tela do extrato. */
+  /**
+   * PASSOS 4 e 5: preenche o formulário, abre o extrato e confere o trabalhador.
+   */
   private async localizarTrabalhador(pagina: Page, nis: string, uf: string, nome: string): Promise<Page> {
     const s = this.seletores;
 
+    // PASSO 4: Base da Conta + PIS -> CONTINUAR.
     await this.executarEtapa('consulta', `erro-localizar-${nis}`, async () => {
       await this.escolherBaseDaConta(pagina, uf);
       // O SICSE aceita UM critério de pesquisa além da Base da Conta
@@ -335,8 +434,16 @@ export class ConsultaFgtsRobo {
       this.ultimoAlerta = null;
       await s.sicseBotaoPesquisar(pagina).click();
 
+      // Espera o que vier primeiro: um alerta do SICSE, a "Página de Erro" do SICSE
+      // (ex.: "(10039) - PIS/PASEP/NIT não localizado") ou o botão "Visualizar Impressão",
+      // que só existe na tela do extrato.
       const resposta = await primeiroNaoNulo([
         this.esperarAlerta(this.opcoes.timeout).then(m => (m === null ? null : ('alerta' as const))),
+        s
+          .sicseMensagemErro(pagina)
+          .waitFor({ timeout: this.opcoes.timeout })
+          .then(() => 'paginaErro' as const)
+          .catch(() => null),
         s
           .extratoVisualizarImpressao(pagina)
           .waitFor({ timeout: this.opcoes.timeout })
@@ -346,6 +453,10 @@ export class ConsultaFgtsRobo {
 
       if (resposta === 'alerta') {
         throw new ConsultaFgtsError(`SICSE: ${this.ultimoAlerta}`, 'consulta', await this.print(`alerta-${nis}`));
+      }
+      if (resposta === 'paginaErro') {
+        const mensagem = (await s.sicseMensagemErro(pagina).innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        throw new ConsultaFgtsError(`SICSE: ${mensagem}`, 'consulta', await this.print(`erro-sicse-${nis}`));
       }
       if (!resposta) {
         throw new ConsultaFgtsError(
@@ -357,7 +468,9 @@ export class ConsultaFgtsRobo {
       }
     });
 
-    // Conferência do trabalhador: nunca gerar o extrato de outra pessoa.
+    // PASSO 5: conferência do trabalhador. Lê todo o texto da tela do extrato e
+    // exige que o nome completo pedido apareça (ignorando acentos e maiúsculas).
+    // Protege contra NIS digitado errado: nunca gerar o extrato de outra pessoa.
     const texto = await pagina.locator('body').innerText().catch(() => '');
     if (!textoContemNome(texto, nome)) {
       throw new ConsultaFgtsError(
@@ -370,6 +483,11 @@ export class ConsultaFgtsRobo {
     return pagina;
   }
 
+  /**
+   * Parte do PASSO 4: escolhe a Base da Conta pela UF.
+   * As opções mostram só as bases da empresa, com rótulo "UF-NOME" (ex.: "CE-CEARA",
+   * value "CED"); o robô escolhe a que começa com "<UF>-".
+   */
   private async escolherBaseDaConta(pagina: Page, uf: string): Promise<void> {
     const regiao = this.seletores.sicseRegiao(pagina);
     const opcoes = await regiao
@@ -388,16 +506,21 @@ export class ConsultaFgtsRobo {
   }
 
   /**
-   * Clica em "Visualizar Impressão" e salva o PDF em saida/<NOME>.pdf.
-   * Aceita as três formas que a tela pode usar: download de arquivo, resposta em PDF
-   * (aberta numa aba) ou página de impressão em HTML (convertida em PDF pelo robô).
+   * PASSO 6: clica em "Visualizar Impressão" e salva o PDF em saida/<NOME>/<NOME>.pdf.
+   *
+   * O robô aceita as 3 formas que um site pode usar para "imprimir":
+   *  a) baixa um arquivo (download)            -> salva o arquivo
+   *  b) devolve um PDF pronto (numa aba)       -> grava os bytes do PDF
+   *  c) abre uma página HTML de impressão      -> o próprio robô converte em PDF
+   * No SICSE acontece o caso (c): a página de impressão é convertida em PDF A4.
    */
   private async salvarPdf(extrato: Page, nome: string, nis: string): Promise<string> {
     const context = this.context!;
-    const destino = path.join(this.opcoes.pastaSaida, nomeArquivoPdf(nome));
-    fs.mkdirSync(this.opcoes.pastaSaida, { recursive: true });
+    const destino = path.join(this.pastaTrabalhador, nomeArquivoPdf(nome));
+    fs.mkdirSync(this.pastaTrabalhador, { recursive: true });
 
     return this.executarEtapa('impressao', `erro-impressao-${nis}`, async () => {
+      // Arma as esperas dos 3 casos ANTES de clicar, para não perder nenhum evento.
       const limite = { timeout: this.opcoes.timeout };
       const download = extrato.waitForEvent('download', limite).catch(() => null);
       const respostaPdf = context
@@ -473,7 +596,11 @@ export class ConsultaFgtsRobo {
   // Internos
   // ---------------------------------------------------------------------------
 
-  /** Converte qualquer falha inesperada da etapa em ConsultaFgtsError com print da tela. */
+  /**
+   * Envolve cada etapa: se algo inesperado falhar (ex.: tempo esgotado esperando
+   * um botão), tira um print da tela e transforma o erro em ConsultaFgtsError com
+   * o nome da ETAPA. É isso que permite dizer "falhou no login" ou "falhou no outorgante".
+   */
   private async executarEtapa<T>(etapa: EtapaErro, nomePrint: string, fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
@@ -522,6 +649,11 @@ export class ConsultaFgtsRobo {
     return ctx;
   }
 
+  /**
+   * O SICSE avisa erros com window.alert ("Base da conta não selecionada", etc.).
+   * Sem tratar, o alerta travaria a página. Aqui ele é fechado e a mensagem fica
+   * guardada em ultimoAlerta, para virar a mensagem de erro da etapa.
+   */
   private registrarAlertas(page: Page): void {
     page.on('dialog', dialog => {
       this.ultimoAlerta = dialog.message();
@@ -539,6 +671,11 @@ export class ConsultaFgtsRobo {
     return this.ultimoAlerta;
   }
 
+  /** saida/<NOME COMPLETO>: mesma normalização do nome do PDF (sem acento, maiúsculo). */
+  private definirPastaTrabalhador(nome: string): void {
+    this.pastaTrabalhador = path.join(this.opcoes.pastaSaida, nomeArquivoPdf(nome).replace(/\.pdf$/, ''));
+  }
+
   private exigirPortal(): Page {
     if (!this.portal) throw new ConsultaFgtsError('Navegador não iniciado (chame iniciar() antes)', 'configuracao');
     return this.portal;
@@ -547,13 +684,18 @@ export class ConsultaFgtsRobo {
   private async print(nome: string): Promise<string | null> {
     const page = this.sicse && !this.sicse.isClosed() ? this.sicse : this.portal;
     if (!page || page.isClosed()) return null;
-    const arquivo = path.join(this.pastaExecucao, `${nome}.png`);
+    fs.mkdirSync(this.pastaTrabalhador, { recursive: true });
+    const arquivo = path.join(this.pastaTrabalhador, `${nome}.png`);
     await page.screenshot({ path: arquivo, fullPage: true }).catch(() => undefined);
     return arquivo;
   }
 }
 
-/** Resolve com o primeiro valor não nulo; null se todas resolverem nulo. */
+/**
+ * "Corrida" entre várias esperas: devolve o resultado da primeira que acontecer de
+ * verdade (valor não nulo). Se todas desistirem (null), devolve null.
+ * Ex.: depois do CONTINUAR, ou vem um alerta, ou vem a tela do extrato; o que vier primeiro decide.
+ */
 function primeiroNaoNulo<T>(promessas: Promise<T | null>[]): Promise<T | null> {
   return new Promise(resolve => {
     let pendentes = promessas.length;

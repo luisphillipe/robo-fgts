@@ -36,7 +36,7 @@ const IsInscricao = validarCom(
 );
 
 export class ConsultarDto {
-  /** NIS/PIS do trabalhador, com ou sem pontuação: "203.70954.63-1" ou "20370954631". */
+  /** NIS/PIS do trabalhador, com ou sem pontuação: "123.45678.90-0" ou "12345678900". */
   @IsString()
   @IsNis()
   nis!: string;

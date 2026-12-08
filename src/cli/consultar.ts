@@ -1,14 +1,19 @@
 /**
+ * PONTO DE ENTRADA DA LINHA DE COMANDO  (npm run consultar -- ...)
+ *
+ * Faz o mesmo que o POST /consultas, sem API: lê as opções do terminal, chama
+ * robo.consultar() (todo o passo a passo) e imprime o resultado ou o erro.
+ * Útil para testar e para rodar manualmente.
+ *
  * Extrato pela linha de comando.
  *
- *   npm run consultar -- --nis 20370954631 --nome "NOME COMPLETO" --uf CE --outorgante 12345678000199
+ *   npm run consultar -- --nis 12345678900 --nome "NOME COMPLETO" --uf CE --outorgante 12345678000199
  *
  * --outorgante é opcional: sem ele, consulta como a própria empresa do certificado.
- * O PDF é salvo em saida/<NOME COMPLETO>.pdf
+ * O PDF é salvo em saida/<NOME COMPLETO>/<NOME COMPLETO>.pdf
  */
 import 'dotenv/config';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { parseArgs } from 'node:util';
 import { carregarConfiguracao } from '../config/configuracao';
 import { ConsultaFgtsError, ConsultaFgtsRobo } from '../consulta-fgts/consulta-fgts.robo';
@@ -51,8 +56,8 @@ async function main(): Promise<number> {
     } else {
       console.error('\nErro inesperado:', e);
     }
-    const trace = path.join(robo.pastaExecucao, 'trace.zip');
-    if (fs.existsSync(trace)) console.error(`Trace da execução: ${trace}  (abrir com: npm run trace ${trace})`);
+    const trace = robo.ultimoTrace;
+    if (trace && fs.existsSync(trace)) console.error(`Trace da execução: ${trace}  (abrir com: npm run trace "${trace}")`);
     return 1;
   }
 }

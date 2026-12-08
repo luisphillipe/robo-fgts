@@ -74,11 +74,15 @@ export function normalizarUf(uf: unknown): string {
   return String(uf ?? '').trim().toUpperCase();
 }
 
+const UFS = new Set(
+  'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split(' '),
+);
+
 export function validarUf(uf: unknown): boolean {
-  return /^[A-Z]{2}$/.test(normalizarUf(uf));
+  return UFS.has(normalizarUf(uf));
 }
 
-/** "Thamirys Gonçalves" -> "THAMIRYS GONCALVES.pdf" (seguro para nome de arquivo no Windows) */
+/** "Maria Conceição" -> "MARIA CONCEICAO.pdf" (seguro para nome de arquivo no Windows) */
 export function nomeArquivoPdf(nome: unknown): string {
   const base = normalizarNome(nome) || 'TRABALHADOR';
   return `${base}.pdf`;

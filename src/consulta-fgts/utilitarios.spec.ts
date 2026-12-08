@@ -74,14 +74,14 @@ describe('utilitarios', () => {
   });
 
   describe('textoContemNome', () => {
-    const tela = 'Extrato do Trabalhador\nNome: THAMIRYS GONÇALVES VILHENA MONTEIRO  PIS: 203.70954.63-1';
+    const tela = 'Extrato do Trabalhador\nNome: MARIA CONCEIÇÃO SOUZA LIMA  PIS: 123.45678.90-0';
 
     it('acha o nome completo no texto da tela, ignorando acento e caixa', () => {
-      expect(textoContemNome(tela, 'Thamirys Goncalves Vilhena Monteiro')).toBe(true);
+      expect(textoContemNome(tela, 'Maria Conceicao Souza Lima')).toBe(true);
     });
 
     it('não aceita nome diferente nem pedaço de palavra', () => {
-      expect(textoContemNome(tela, 'Thamirys Goncalves Monteiro')).toBe(false);
+      expect(textoContemNome(tela, 'Maria Conceicao Lima')).toBe(false);
       expect(textoContemNome('ANA MARIA SOUZAS', 'Maria Souza')).toBe(false);
       expect(textoContemNome(tela, '')).toBe(false);
     });
@@ -95,13 +95,16 @@ describe('utilitarios', () => {
     expect(validarInscricao('00000000000000')).toBe(false);
   });
 
-  it('validarUf aceita sigla de 2 letras', () => {
+  it('validarUf aceita só siglas de estados reais', () => {
     expect(validarUf('ce')).toBe(true);
+    expect(validarUf(' DF ')).toBe(true);
     expect(validarUf('CEA')).toBe(false);
+    expect(validarUf('XX')).toBe(false);
+    expect(validarUf('')).toBe(false);
   });
 
   it('nomeArquivoPdf gera nome seguro', () => {
-    expect(nomeArquivoPdf('Thamirys Gonçalves / Vilhena')).toBe('THAMIRYS GONCALVES VILHENA.pdf');
+    expect(nomeArquivoPdf('Maria Conceição / Souza')).toBe('MARIA CONCEICAO SOUZA.pdf');
   });
 
   it('mascararNis esconde o miolo do NIS', () => {
