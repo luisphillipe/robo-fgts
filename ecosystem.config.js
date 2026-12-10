@@ -14,7 +14,10 @@ module.exports = {
       script: 'dist/main.js',
       // O .env é lido da pasta em que o processo roda: sempre a pasta do robô.
       cwd: __dirname,
-      instances: 1, // um navegador/certificado por vez: nunca rodar em cluster
+      // um navegador/certificado por vez: nunca rodar em cluster. Sem exec_mode o PM2
+      // usa "cluster" quando há "instances", e no Windows o processo cai na hora.
+      exec_mode: 'fork',
+      instances: 1,
       autorestart: true,
       restart_delay: 5000,
       max_restarts: 50,
