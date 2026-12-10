@@ -85,6 +85,19 @@ describe('utilitarios', () => {
       expect(textoContemNome('ANA MARIA SOUZAS', 'Maria Souza')).toBe(false);
       expect(textoContemNome(tela, '')).toBe(false);
     });
+
+    it('aceita o nome sem as partículas (DA, DE, DOS...) de um dos lados', () => {
+      const caixa = 'Nome: PATRICIA MOREIRA SILVA PIS/PASEP/NIT: 237.94536.80-7';
+      expect(textoContemNome(caixa, 'Patricia Moreira da Silva')).toBe(true);
+      expect(textoContemNome('Nome: JOSE DOS SANTOS E SOUZA', 'Jose Santos Souza')).toBe(true);
+    });
+
+    it('sem as partículas, as outras palavras continuam obrigatórias', () => {
+      const caixa = 'Nome: PATRICIA MOREIRA SILVA PIS/PASEP/NIT: 237.94536.80-7';
+      expect(textoContemNome(caixa, 'Patricia da Silva')).toBe(false);
+      expect(textoContemNome(caixa, 'Patricia Moreira da Silva Costa')).toBe(false);
+      expect(textoContemNome('Nome: MARIA SILVA', 'Maria da Costa')).toBe(false);
+    });
   });
 
   it('validarInscricao aceita CPF, CEI e CNPJ (só tamanho)', () => {

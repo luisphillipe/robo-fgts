@@ -401,6 +401,20 @@ export class ConsultaFgtsRobo {
       }
       if (!resposta) throw new Error('A tela não recarregou depois do CONTINUAR do outorgante');
       await telaOutorgante.waitForLoadState('networkidle', { timeout: this.opcoes.timeout }).catch(() => undefined);
+
+      // PASSO 2d: a recusa também pode vir na "CSE - Página de Erro", sem alerta, ex.:
+      // "(17000) - Não existem poderes outorgados pelo CNPJ/CEI/CPF informado." (sem procuração).
+      // Sem esta checagem o robô seguiria como a própria empresa do certificado e o PIS
+      // daria "não localizado", escondendo a causa real.
+      const erroSicse = s.sicseMensagemErro(telaOutorgante);
+      if (await erroSicse.count()) {
+        const mensagem = (await erroSicse.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+        throw new ConsultaFgtsError(
+          `SICSE recusou a empresa outorgante ${inscricaoOutorgante}: ${mensagem}`,
+          'outorgante',
+          await this.print('erro-outorgante-sicse'),
+        );
+      }
     });
 
     // PASSO 3 (com outorgante): na tela recarregada, usa o selectbox do próprio SICSE

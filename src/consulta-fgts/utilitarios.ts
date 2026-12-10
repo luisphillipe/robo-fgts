@@ -61,7 +61,20 @@ export function nomesConferem(esperado: unknown, encontrado: unknown): boolean {
 export function textoContemNome(texto: unknown, nome: unknown): boolean {
   const alvo = normalizarNome(nome);
   if (!alvo) return false;
-  return ` ${normalizarNome(texto)} `.includes(` ${alvo} `);
+  if (` ${normalizarNome(texto)} `.includes(` ${alvo} `)) return true;
+  // O cadastro da CAIXA às vezes não tem as partículas ("PATRICIA MOREIRA SILVA" x
+  // "PATRICIA MOREIRA DA SILVA"): compara sem elas. As demais palavras continuam
+  // obrigatórias, na mesma ordem e sem nada no meio.
+  const semParticulas = semParticulasDoNome(alvo);
+  return semParticulas.split(' ').length >= 2
+    && ` ${semParticulasDoNome(normalizarNome(texto))} `.includes(` ${semParticulas} `);
+}
+
+const PARTICULAS = new Set(['DA', 'DE', 'DO', 'DAS', 'DOS', 'E']);
+
+/** "MARIA DA SILVA E SOUZA" -> "MARIA SILVA SOUZA" (nome já normalizado). */
+function semParticulasDoNome(nome: string): string {
+  return nome.split(' ').filter((p) => p && !PARTICULAS.has(p)).join(' ');
 }
 
 /** Inscrição do outorgante: CPF (11), CEI (12) ou CNPJ (14) dígitos. */
